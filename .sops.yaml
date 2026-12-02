@@ -1,0 +1,4 @@
+creation_rules:
+  - path_regex: kubernetes/.*\.enc\.yaml$
+    unencrypted_regex: "^(apiVersion|kind|metadata|type)$"
+    age: age1qdr4g6fhtcsyt9w82thvpng48wtefp7qxmfwf96wsd73tm6ccv6q2pez8c
