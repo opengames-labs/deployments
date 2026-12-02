@@ -1,6 +1,6 @@
 *.agekey
 age-key.txt
-*.kubeconfig
+*kubeconfig
 .env
 .env.*
 !.env.example
