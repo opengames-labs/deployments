@@ -5,7 +5,6 @@ resources:
   - app-configmap.yaml
   - app-deployment.yaml
   - app-service.yaml
-  - cloudflared-configmap.yaml
   - cloudflared-deployment.yaml
   - runtime-configmap.yaml
   - runtime-deployment.yaml
@@ -13,8 +12,7 @@ resources:
   - valkey-statefulset.yaml
   - valkey-service.yaml
   - db-check-cronjob.yaml
-  # Uncomment after copying secrets.example.yaml to secrets.enc.yaml and encrypting with sops:
-  # - secrets.enc.yaml
+  - secrets.enc.yaml
 
 # Single source of truth for deployed OpenGames images, updated by .github/workflows/deploy.yml.
 images:

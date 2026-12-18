@@ -7,7 +7,7 @@ Flux reconciles `./kubernetes` on `main` into the `opengames` namespace using a 
 | Component | Manifests | Notes |
 | --- | --- | --- |
 | App (`ghcr.io/opengames-labs/app`) | `app-configmap.yaml`, `app-deployment.yaml`, `app-service.yaml` | Runs Drizzle migrations in an `initContainer`, serves `https://open-games.app` and `https://games.open-games.app` behind `Service/opengames` (`:80 -> :6490`) |
-| Cloudflare Tunnel (`cloudflared`) | `cloudflared-configmap.yaml`, `cloudflared-deployment.yaml` | GitOps ingress rules routing `open-games.app` and `games.open-games.app` to `http://opengames:80` while returning `404` for `/internal/*` |
+| Cloudflare Tunnel (`cloudflared`) | `cloudflared-deployment.yaml` | Dashboard-managed tunnel (`TUNNEL_TOKEN`) routing `open-games.app` and `games.open-games.app` to `http://opengames:80` while returning `404` for `/internal/*` |
 | Runtime (`ghcr.io/opengames-labs/runtime`) | `runtime-configmap.yaml`, `runtime-deployment.yaml`, `runtime-service.yaml` | Authoritative Colyseus game server registering `http://<POD_IP>:6492` in Valkey, with graceful match drain on rollout |
 | Valkey (`valkey:9-alpine`) | `valkey-statefulset.yaml`, `valkey-service.yaml` | AOF persistence on default StorageClass PVC (`openebs-lvm`) with scoped ACL users (`default off`, `health`, `app`, `runtime`) |
 | PostgreSQL (CNPG) | Pre-existing `opengames-database` Secret | Admin-managed outside this repo, provides `DATABASE_URL` |
@@ -52,15 +52,14 @@ Create the `opengames` bucket and a dedicated access key pair in RustFS (`https:
 
 ### 2. Cloudflare Tunnel and DNS
 
-Create a locally-managed Cloudflare Tunnel and point both domains at it:
+Create a Dashboard-managed Cloudflare Tunnel named `opengames` in Cloudflare Zero Trust (**Networking -> Tunnels**) and configure published application routes (path-specific rules first):
 
-```bash
-cloudflared tunnel create opengames
-cloudflared tunnel route dns opengames open-games.app
-cloudflared tunnel route dns opengames games.open-games.app
-```
+- `open-games.app` path `^/internal(/.*)?$` -> `HTTP_STATUS` `404`
+- `games.open-games.app` path `^/internal(/.*)?$` -> `HTTP_STATUS` `404`
+- `open-games.app` -> `HTTP` `opengames:80`
+- `games.open-games.app` -> `HTTP` `opengames:80`
 
-Keep the returned tunnel UUID and the generated credentials file at `~/.cloudflared/<TUNNEL_UUID>.json`.
+Keep the returned `TUNNEL_TOKEN`.
 
 ### 3. Encrypt Kubernetes Secrets with SOPS + age
 
@@ -70,7 +69,7 @@ Save the shared team age private key locally (for example `~/.config/sops/age/op
 export SOPS_AGE_KEY_FILE=~/.config/sops/age/opengames.txt
 ```
 
-Copy the template, replace all placeholder values (`BETTER_AUTH_SECRET`, `RUNTIME_API_TOKEN`, RustFS keys, Valkey ACL passwords, and Cloudflare Tunnel UUID + `credentials.json`), encrypt in place, and enable it in `kubernetes/kustomization.yaml`:
+Copy the template, replace all placeholder values (`BETTER_AUTH_SECRET`, `RUNTIME_API_TOKEN`, RustFS keys, Valkey ACL passwords, and Cloudflare `TUNNEL_TOKEN`), encrypt in place, and ensure `- secrets.enc.yaml` is enabled in `kubernetes/kustomization.yaml`:
 
 ```bash
 cp kubernetes/secrets.example.yaml kubernetes/secrets.enc.yaml

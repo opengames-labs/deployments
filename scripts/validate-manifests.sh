@@ -63,7 +63,7 @@ echo "2/4 Rendering manifests with Kustomize..."
 echo "3/4 Validating Kubernetes schemas with kubeconform..."
 if command -v kubeconform >/dev/null 2>&1; then
   # Skip Secret schema check because SOPS-encrypted Secrets carry a top-level `sops` key until Flux decrypts them.
-  kubeconform -strict -summary -skip Secret "${RENDERED_YAML}"
+  kubeconform -strict -summary -skip Secret < "${RENDERED_YAML}"
 elif [[ "${REQUIRE_KUBECONFORM}" == "true" ]]; then
   echo "Error: kubeconform is required but not installed." >&2
   exit 1
