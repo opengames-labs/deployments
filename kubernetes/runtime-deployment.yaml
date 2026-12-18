@@ -1,0 +1,97 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opengames-runtime
+  labels:
+    app: opengames-runtime
+    app.kubernetes.io/name: opengames
+    app.kubernetes.io/component: runtime
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Keep a ready replacement pod available while the old pod drains active matches.
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: opengames-runtime
+  template:
+    metadata:
+      labels:
+        app: opengames-runtime
+        app.kubernetes.io/name: opengames
+        app.kubernetes.io/component: runtime
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Exceeds DRAIN_TIMEOUT_MS (300s) + FORCE_DRAIN_TIMEOUT_MS (60s) with 30s teardown buffer.
+      terminationGracePeriodSeconds: 390
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runtime
+          image: ghcr.io/opengames-labs/runtime
+          envFrom:
+            - configMapRef:
+                name: opengames-runtime-config
+            - secretRef:
+                name: opengames-runtime-secrets
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: INTERNAL_ENDPOINT
+              value: "http://$(POD_IP):6492"
+          ports:
+            - name: http
+              containerPort: 6491
+            - name: game
+              containerPort: 6492
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          volumeMounts:
+            - name: plugin-cache
+              mountPath: /var/cache/opengames-runtime
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: plugin-cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

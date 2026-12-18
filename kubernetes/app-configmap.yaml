@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opengames-app-config
+  labels:
+    app: opengames
+    app.kubernetes.io/name: opengames
+    app.kubernetes.io/component: app
+data:
+  NODE_ENV: "production"
+  HOST: "0.0.0.0"
+  PORT: "6490"
+  LOG_LEVEL: "info"
+  AUTO_MIGRATE: "false"
+  APP_ORIGIN: "https://open-games.app"
+  GAMES_ORIGIN: "https://games.open-games.app"
+  # Matches the cluster's RustFS Service (`rustfs-svc` in namespace `rustfs`).
+  S3_ENDPOINT: "http://rustfs-svc.rustfs.svc.cluster.local:9000"
+  S3_REGION: "us-east-1"
+  S3_BUCKET: "opengames"
+  S3_FORCE_PATH_STYLE: "true"

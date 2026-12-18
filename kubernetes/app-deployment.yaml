@@ -1,0 +1,113 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opengames
+  labels:
+    app: opengames
+    app.kubernetes.io/name: opengames
+    app.kubernetes.io/component: app
+spec:
+  replicas: 1
+  selector:
+    # Preserves the existing immutable Deployment selector.
+    matchLabels:
+      app: opengames
+  template:
+    metadata:
+      labels:
+        app: opengames
+        app.kubernetes.io/name: opengames
+        app.kubernetes.io/component: app
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Runs Drizzle migrations serialized via pg_advisory_lock before App starts.
+        - name: migrate
+          image: ghcr.io/opengames-labs/app
+          command:
+            - node
+            - dist/shared/db/migrate.js
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: opengames-database
+                  key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: opengames
+          image: ghcr.io/opengames-labs/app
+          envFrom:
+            - configMapRef:
+                name: opengames-app-config
+            - secretRef:
+                name: opengames-app-secrets
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: opengames-database
+                  key: DATABASE_URL
+          ports:
+            - name: http
+              containerPort: 6490
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
