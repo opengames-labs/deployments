@@ -1,0 +1,210 @@
+name: Deploy
+
+on:
+  repository_dispatch:
+    types: [deploy-image]
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Service to deploy"
+        required: true
+        type: choice
+        options:
+          - app
+          - runtime
+      version:
+        description: "Image tag to deploy (for example 0.1.0 or next)"
+        required: true
+        type: string
+      digest:
+        description: "Optional image digest (sha256:...). Resolved from GHCR if omitted."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  KUBECONFORM_VERSION: v0.8.0
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      service: ${{ steps.resolve.outputs.service }}
+      image: ${{ steps.resolve.outputs.image }}
+      version: ${{ steps.resolve.outputs.version }}
+      digest: ${{ steps.resolve.outputs.digest }}
+      current_tag: ${{ steps.resolve.outputs.current_tag }}
+      current_digest: ${{ steps.resolve.outputs.current_digest }}
+      changed: ${{ steps.resolve.outputs.changed }}
+      source_repo: ${{ steps.resolve.outputs.source_repo }}
+      release_url: ${{ steps.resolve.outputs.release_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: resolve
+        name: Validate inputs and resolve GHCR digest
+        env:
+          INPUT_SERVICE: ${{ github.event.client_payload.service || github.event.inputs.service }}
+          INPUT_VERSION: ${{ github.event.client_payload.version || github.event.inputs.version }}
+          INPUT_DIGEST: ${{ github.event.client_payload.digest || github.event.inputs.digest }}
+          INPUT_SOURCE_REPO: ${{ github.event.client_payload.source_repo }}
+          INPUT_RELEASE_URL: ${{ github.event.client_payload.release_url }}
+        run: |
+          if [[ "${INPUT_SERVICE}" != "app" && "${INPUT_SERVICE}" != "runtime" ]]; then
+            echo "Error: unsupported service '${INPUT_SERVICE}'. Expected 'app' or 'runtime'." >&2
+            exit 1
+          fi
+
+          # Strip a leading 'v' from semver tags so manual inputs like v0.1.0 match GHCR tag 0.1.0.
+          VERSION="${INPUT_VERSION}"
+          if [[ "${VERSION}" =~ ^v[0-9] ]]; then
+            VERSION="${VERSION#v}"
+          fi
+          if [[ ! "${VERSION}" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "Error: invalid version tag '${VERSION}'." >&2
+            exit 1
+          fi
+
+          IMAGE="ghcr.io/opengames-labs/${INPUT_SERVICE}"
+
+          if [[ -n "${INPUT_DIGEST}" ]]; then
+            if [[ ! "${INPUT_DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "Error: invalid digest format '${INPUT_DIGEST}'." >&2
+              exit 1
+            fi
+            # Confirm the requested digest exists in GHCR before entering the deployment gate.
+            docker buildx imagetools inspect "${IMAGE}@${INPUT_DIGEST}" >/dev/null
+            DIGEST="${INPUT_DIGEST}"
+          else
+            DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{.Manifest.Digest}}')"
+            if [[ ! "${DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "Error: failed to resolve digest for '${IMAGE}:${VERSION}'." >&2
+              exit 1
+            fi
+          fi
+
+          CURRENT_TAG="$(IMAGE="${IMAGE}" yq -r '.images[] | select(.name == strenv(IMAGE)) | .newTag // ""' kubernetes/kustomization.yaml)"
+          CURRENT_DIGEST="$(IMAGE="${IMAGE}" yq -r '.images[] | select(.name == strenv(IMAGE)) | .digest // ""' kubernetes/kustomization.yaml)"
+
+          CHANGED="true"
+          if [[ "${CURRENT_TAG}" == "${VERSION}" && "${CURRENT_DIGEST}" == "${DIGEST}" ]]; then
+            CHANGED="false"
+          fi
+
+          SOURCE_REPO="${INPUT_SOURCE_REPO:-opengames-labs/${INPUT_SERVICE}}"
+          RELEASE_URL="${INPUT_RELEASE_URL:-https://github.com/${SOURCE_REPO}/releases/tag/v${VERSION}}"
+
+          {
+            echo "service=${INPUT_SERVICE}"
+            echo "image=${IMAGE}"
+            echo "version=${VERSION}"
+            echo "digest=${DIGEST}"
+            echo "current_tag=${CURRENT_TAG}"
+            echo "current_digest=${CURRENT_DIGEST}"
+            echo "changed=${CHANGED}"
+            echo "source_repo=${SOURCE_REPO}"
+            echo "release_url=${RELEASE_URL}"
+          } >> "${GITHUB_OUTPUT}"
+
+          if [[ "${CHANGED}" == "false" ]]; then
+            {
+              echo "### No deployment needed"
+              echo ""
+              echo "\`${IMAGE}:${VERSION}\` (\`${DIGEST}\`) is already pinned on \`main\`."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+  deploy:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://open-games.app
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          # Falls back to GITHUB_TOKEN. Set DEPLOY_PUSH_TOKEN only if main rulesets block GITHUB_TOKEN pushes.
+          token: ${{ secrets.DEPLOY_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Install kubeconform
+        run: |
+          curl --fail --silent --show-error --location \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kubeconform
+
+      - name: Update pinned image in kustomization.yaml
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DIGEST: ${{ needs.prepare.outputs.digest }}
+        run: |
+          yq -i '(.images[] | select(.name == strenv(IMAGE))) |= (.newTag = strenv(VERSION) | .digest = strenv(DIGEST))' \
+            kubernetes/kustomization.yaml
+
+      - name: Validate rendered manifests
+        run: ./scripts/validate-manifests.sh --require-kubeconform
+
+      - id: commit
+        name: Commit and push to main
+        env:
+          SERVICE: ${{ needs.prepare.outputs.service }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DIGEST: ${{ needs.prepare.outputs.digest }}
+          CURRENT_TAG: ${{ needs.prepare.outputs.current_tag }}
+          RELEASE_URL: ${{ needs.prepare.outputs.release_url }}
+        run: |
+          if git diff --quiet kubernetes/kustomization.yaml; then
+            echo "No changes to commit."
+            echo "pushed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add kubernetes/kustomization.yaml
+          git commit -m "deploy(${SERVICE}): update image to ${VERSION}" \
+            -m "Image: ${IMAGE}:${VERSION}@${DIGEST}" \
+            -m "Release: ${RELEASE_URL}"
+          git push origin HEAD:main
+
+          COMMIT_SHA="$(git rev-parse --short HEAD)"
+          echo "pushed=true" >> "${GITHUB_OUTPUT}"
+          echo "commit_sha=${COMMIT_SHA}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Deployed \`${SERVICE}\` to production"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Service | \`${SERVICE}\` |"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Version | \`${CURRENT_TAG:-none}\` -> \`${VERSION}\` |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Release | ${RELEASE_URL} |"
+            echo "| Commit | \`${COMMIT_SHA}\` |"
+            echo ""
+            echo "Flux will reconcile \`./kubernetes\` from \`main\` into the \`opengames\` namespace."
+          } >> "${GITHUB_STEP_SUMMARY}"

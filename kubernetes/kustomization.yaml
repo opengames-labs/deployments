@@ -1,6 +1,27 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+
 resources:
-  - deployment.yaml
-  - service.yaml
+  - app-configmap.yaml
+  - app-deployment.yaml
+  - app-service.yaml
+  - cloudflared-configmap.yaml
+  - cloudflared-deployment.yaml
+  - runtime-configmap.yaml
+  - runtime-deployment.yaml
+  - runtime-service.yaml
+  - valkey-statefulset.yaml
+  - valkey-service.yaml
   - db-check-cronjob.yaml
+  # Uncomment after copying secrets.example.yaml to secrets.enc.yaml and encrypting with sops:
+  # - secrets.enc.yaml
+
+# Single source of truth for deployed OpenGames images, updated by .github/workflows/deploy.yml.
+images:
+  - name: ghcr.io/opengames-labs/app
+    newTag: "0.1.0"
+    digest: sha256:3f4e9dace8ea23223c38b4fb47b7b7fc96a77fd71ae34bc7857c0ad436ac751d
+  - name: ghcr.io/opengames-labs/runtime
+    newTag: "0.1.0"
+    digest: sha256:8fc309e4f7bae8ffc439e108b43c3467f04fb6633e62599f5cc6484062eb76ab
+

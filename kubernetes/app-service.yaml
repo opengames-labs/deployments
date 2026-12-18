@@ -4,6 +4,8 @@ metadata:
   name: opengames
   labels:
     app: opengames
+    app.kubernetes.io/name: opengames
+    app.kubernetes.io/component: app
 spec:
   type: ClusterIP
   selector:

@@ -1,0 +1,108 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: opengames-valkey
+  labels:
+    app: opengames-valkey
+    app.kubernetes.io/name: opengames
+    app.kubernetes.io/component: valkey
+spec:
+  serviceName: opengames-valkey
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opengames-valkey
+  template:
+    metadata:
+      labels:
+        app: opengames-valkey
+        app.kubernetes.io/name: opengames
+        app.kubernetes.io/component: valkey
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: valkey/valkey:9-alpine
+          command:
+            - valkey-server
+          args:
+            - --appendonly
+            - "yes"
+            - --dir
+            - /data
+            - --aclfile
+            - /etc/valkey/users.acl
+          env:
+            # Read by valkey-cli during probes without exposing the password in process args.
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: opengames-valkey-acl
+                  key: health-password
+          ports:
+            - name: valkey
+              containerPort: 6379
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - test "$(valkey-cli --user health --no-auth-warning ping)" = "PONG"
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - test "$(valkey-cli --user health --no-auth-warning ping)" = "PONG"
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: acl
+              mountPath: /etc/valkey
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: acl
+          secret:
+            secretName: opengames-valkey-acl
+            items:
+              - key: users.acl
+                path: users.acl
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
