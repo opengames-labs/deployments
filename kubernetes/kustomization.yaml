@@ -17,5 +17,5 @@ images:
     newTag: "0.1.1"
     digest: sha256:5f6ce71bc9b018c799908c27101029a5389cc6c83e66a9198078483f463104d8
   - name: ghcr.io/opengames-labs/runtime
-    newTag: "0.1.0"
-    digest: sha256:8fc309e4f7bae8ffc439e108b43c3467f04fb6633e62599f5cc6484062eb76ab
+    newTag: "0.1.1"
+    digest: sha256:6fe78325169bd36f432926e58dc78b731ea183c0e882ebd1fa2e16447daa7f12
