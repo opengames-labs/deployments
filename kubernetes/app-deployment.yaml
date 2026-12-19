@@ -1,21 +1,20 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: opengames
+  name: opengames-app
   labels:
-    app: opengames
+    app: opengames-app
     app.kubernetes.io/name: opengames
     app.kubernetes.io/component: app
 spec:
   replicas: 1
   selector:
-    # Preserves the existing immutable Deployment selector.
     matchLabels:
-      app: opengames
+      app: opengames-app
   template:
     metadata:
       labels:
-        app: opengames
+        app: opengames-app
         app.kubernetes.io/name: opengames
         app.kubernetes.io/component: app
     spec:
@@ -63,7 +62,7 @@ spec:
             - name: tmp
               mountPath: /tmp
       containers:
-        - name: opengames
+        - name: app
           image: ghcr.io/opengames-labs/app
           envFrom:
             - configMapRef:

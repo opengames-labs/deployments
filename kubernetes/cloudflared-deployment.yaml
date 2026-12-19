@@ -7,7 +7,7 @@ metadata:
     app.kubernetes.io/name: opengames
     app.kubernetes.io/component: tunnel
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: opengames-cloudflared
