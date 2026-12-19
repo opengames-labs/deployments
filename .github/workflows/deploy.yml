@@ -144,8 +144,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
-          # Falls back to GITHUB_TOKEN. Set DEPLOY_PUSH_TOKEN only if main rulesets block GITHUB_TOKEN pushes.
-          token: ${{ secrets.DEPLOY_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
+          # Falls back to GITHUB_TOKEN. Set DEPLOYMENT_TOKEN when main rulesets block GITHUB_TOKEN pushes.
+          token: ${{ secrets.DEPLOYMENT_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Install kubeconform
         run: |
