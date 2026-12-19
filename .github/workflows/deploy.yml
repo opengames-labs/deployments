@@ -141,11 +141,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - id: deploy-token
+        name: Mint deployment token
+        if: ${{ vars.DEPLOYMENT_APP_ID != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.DEPLOYMENT_APP_ID }}
+          private-key: ${{ secrets.DEPLOYMENT_APP_PRIVATE_KEY }}
+          owner: opengames-labs
+          repositories: deployments
+          permission-contents: write
+
       - uses: actions/checkout@v7
         with:
           ref: main
-          # Falls back to GITHUB_TOKEN. Set DEPLOYMENT_TOKEN when main rulesets block GITHUB_TOKEN pushes.
-          token: ${{ secrets.DEPLOYMENT_TOKEN || secrets.GITHUB_TOKEN }}
+          # Falls back to GITHUB_TOKEN when the deployment GitHub App is not configured.
+          token: ${{ steps.deploy-token.outputs.token || secrets.GITHUB_TOKEN }}
 
       - name: Install kubeconform
         run: |
