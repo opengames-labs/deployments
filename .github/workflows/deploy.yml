@@ -46,6 +46,7 @@ jobs:
       changed: ${{ steps.resolve.outputs.changed }}
       source_repo: ${{ steps.resolve.outputs.source_repo }}
       release_url: ${{ steps.resolve.outputs.release_url }}
+      triggered_by: ${{ steps.resolve.outputs.triggered_by }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -65,6 +66,7 @@ jobs:
           INPUT_DIGEST: ${{ github.event.client_payload.digest || github.event.inputs.digest }}
           INPUT_SOURCE_REPO: ${{ github.event.client_payload.source_repo }}
           INPUT_RELEASE_URL: ${{ github.event.client_payload.release_url }}
+          INPUT_TRIGGERED_BY: ${{ github.event.client_payload.triggered_by || github.actor }}
         run: |
           if [[ "${INPUT_SERVICE}" != "app" && "${INPUT_SERVICE}" != "runtime" ]]; then
             echo "Error: unsupported service '${INPUT_SERVICE}'. Expected 'app' or 'runtime'." >&2
@@ -110,6 +112,11 @@ jobs:
           SOURCE_REPO="${INPUT_SOURCE_REPO:-opengames-labs/${INPUT_SERVICE}}"
           RELEASE_URL="${INPUT_RELEASE_URL:-https://github.com/${SOURCE_REPO}/releases/tag/v${VERSION}}"
 
+          TRIGGERED_BY=""
+          if [[ "${INPUT_TRIGGERED_BY}" =~ ^[A-Za-z0-9-]+$ ]]; then
+            TRIGGERED_BY="${INPUT_TRIGGERED_BY}"
+          fi
+
           {
             echo "service=${INPUT_SERVICE}"
             echo "image=${IMAGE}"
@@ -120,6 +127,7 @@ jobs:
             echo "changed=${CHANGED}"
             echo "source_repo=${SOURCE_REPO}"
             echo "release_url=${RELEASE_URL}"
+            echo "triggered_by=${TRIGGERED_BY}"
           } >> "${GITHUB_OUTPUT}"
 
           if [[ "${CHANGED}" == "false" ]]; then
@@ -177,14 +185,17 @@ jobs:
         run: ./scripts/validate-manifests.sh --require-kubeconform
 
       - id: commit
-        name: Commit and push to main
+        name: Create signed commit on main
         env:
+          GH_TOKEN: ${{ steps.deploy-token.outputs.token || secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           SERVICE: ${{ needs.prepare.outputs.service }}
           IMAGE: ${{ needs.prepare.outputs.image }}
           VERSION: ${{ needs.prepare.outputs.version }}
           DIGEST: ${{ needs.prepare.outputs.digest }}
           CURRENT_TAG: ${{ needs.prepare.outputs.current_tag }}
           RELEASE_URL: ${{ needs.prepare.outputs.release_url }}
+          TRIGGERED_BY: ${{ needs.prepare.outputs.triggered_by }}
         run: |
           if git diff --quiet kubernetes/kustomization.yaml; then
             echo "No changes to commit."
@@ -192,16 +203,68 @@ jobs:
             exit 0
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          COAUTHOR=""
+          if [[ -n "${TRIGGERED_BY}" ]]; then
+            if USER_JSON="$(gh api "users/${TRIGGERED_BY}" 2>/dev/null)"; then
+              USER_TYPE="$(jq -r '.type // ""' <<< "${USER_JSON}")"
+              USER_ID="$(jq -r '.id // ""' <<< "${USER_JSON}")"
+              USER_LOGIN="$(jq -r '.login // ""' <<< "${USER_JSON}")"
+              USER_NAME="$(jq -r '.name // .login // ""' <<< "${USER_JSON}")"
+              if [[ "${USER_TYPE}" == "User" && -n "${USER_ID}" && -n "${USER_LOGIN}" ]]; then
+                COAUTHOR="Co-authored-by: ${USER_NAME} <${USER_ID}+${USER_LOGIN}@users.noreply.github.com>"
+              fi
+            fi
+          fi
 
-          git add kubernetes/kustomization.yaml
-          git commit -m "deploy(${SERVICE}): update image to ${VERSION}" \
-            -m "Image: ${IMAGE}:${VERSION}@${DIGEST}" \
-            -m "Release: ${RELEASE_URL}"
-          git push origin HEAD:main
+          HEADLINE="deploy(${SERVICE}): update image to ${VERSION}"
+          BODY="$(printf 'Image: %s:%s@%s\nRelease: %s' "${IMAGE}" "${VERSION}" "${DIGEST}" "${RELEASE_URL}")"
+          if [[ -n "${COAUTHOR}" ]]; then
+            BODY="$(printf '%s\n\n%s' "${BODY}" "${COAUTHOR}")"
+          fi
 
-          COMMIT_SHA="$(git rev-parse --short HEAD)"
+          HEAD_OID="$(git rev-parse HEAD)"
+          CONTENT_B64="$(base64 < kubernetes/kustomization.yaml | tr -d '\n')"
+          QUERY='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid abbreviatedOid } } }'
+
+          # GraphQL createCommitOnBranch signs the commit automatically under the GitHub App identity.
+          RESPONSE="$(jq -n \
+            --arg query "${QUERY}" \
+            --arg repo "${REPO}" \
+            --arg headOid "${HEAD_OID}" \
+            --arg headline "${HEADLINE}" \
+            --arg body "${BODY}" \
+            --arg contents "${CONTENT_B64}" \
+            '{
+              query: $query,
+              variables: {
+                input: {
+                  branch: {
+                    repositoryNameWithOwner: $repo,
+                    branchName: "main"
+                  },
+                  expectedHeadOid: $headOid,
+                  message: {
+                    headline: $headline,
+                    body: $body
+                  },
+                  fileChanges: {
+                    additions: [
+                      {
+                        path: "kubernetes/kustomization.yaml",
+                        contents: $contents
+                      }
+                    ]
+                  }
+                }
+              }
+            }' | gh api graphql --input -)"
+
+          COMMIT_SHA="$(jq -r '.data.createCommitOnBranch.commit.abbreviatedOid // empty' <<< "${RESPONSE}")"
+          if [[ -z "${COMMIT_SHA}" ]]; then
+            echo "Error: createCommitOnBranch failed: ${RESPONSE}" >&2
+            exit 1
+          fi
+
           echo "pushed=true" >> "${GITHUB_OUTPUT}"
           echo "commit_sha=${COMMIT_SHA}" >> "${GITHUB_OUTPUT}"
 
